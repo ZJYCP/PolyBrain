@@ -1,7 +1,10 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ScheduleModule } from '@nestjs/schedule';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma';
+import { PolymarketModule } from './integrations/polymarket';
+import { MarketSyncModule } from './modules/market-sync';
 
 @Module({
   imports: [
@@ -11,16 +14,20 @@ import { PrismaModule } from './prisma';
       envFilePath: ['.env.local', '.env'],
     }),
 
+    // Task scheduling (cron jobs)
+    ScheduleModule.forRoot(),
+
     // Database module (global)
     PrismaModule,
+
+    // External API integrations
+    PolymarketModule,
 
     // Health check module
     HealthModule,
 
-    // Feature modules will be added here
-    // MarketModule,
-    // OpportunityModule,
-    // etc.
+    // Feature modules
+    MarketSyncModule,
   ],
   controllers: [],
   providers: [],
