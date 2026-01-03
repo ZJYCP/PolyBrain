@@ -1,0 +1,8 @@
+packages:
+  # Applications
+  - 'apps/*'
+  # Shared packages
+  - 'packages/*'
+  # Exclude test directories
+  - '!**/test/**'
+  - '!**/__tests__/**'

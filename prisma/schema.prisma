@@ -1,0 +1,197 @@
+// ============================================
+// PolyBrain Database Schema
+// ============================================
+// Prisma Schema for PostgreSQL
+// See docs/architecture.md for full documentation
+
+generator client {
+  provider = "prisma-client"
+  output   = "../apps/api/src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  // URL configured in prisma.config.ts (Prisma 7+)
+}
+
+// ============================================
+// Enums
+// ============================================
+
+enum MarketStatus {
+  active
+  closed
+  resolved
+}
+
+enum MarketOutcome {
+  YES
+  NO
+}
+
+enum StrategyType {
+  high_yield_auditor
+}
+
+enum OpportunityStatus {
+  detected
+  analysis_pending
+  analysis_failed
+  confirmed
+  expired
+  settled
+}
+
+enum AnalysisStatus {
+  success
+  failed
+  retry
+}
+
+enum NotificationChannel {
+  telegram
+  discord
+}
+
+enum NotificationStatus {
+  pending
+  sent
+  failed
+}
+
+// ============================================
+// Models
+// ============================================
+
+/// Market data from Polymarket
+model Market {
+  id        String        @id // Polymarket condition_id
+  question  String        @db.Text
+  rules     String        @db.Text
+  platform  String        @default("polymarket")
+  status    MarketStatus  @default(active)
+  endDate   DateTime      @map("end_date")
+  yesPrice  Decimal       @map("yes_price") @db.Decimal(10, 6)
+  noPrice   Decimal       @map("no_price") @db.Decimal(10, 6)
+  liquidity Decimal       @db.Decimal(18, 2)
+  outcome   MarketOutcome?
+  slug      String?
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+  syncedAt  DateTime      @default(now()) @map("synced_at")
+
+  opportunities Opportunity[]
+
+  @@index([status])
+  @@index([endDate])
+  @@index([status, endDate])
+  @@map("markets")
+}
+
+/// Detected arbitrage opportunities
+model Opportunity {
+  id              String            @id @default(uuid())
+  marketId        String            @map("market_id")
+  strategyType    StrategyType      @default(high_yield_auditor) @map("strategy_type")
+  prediction      MarketOutcome?
+  confidenceScore Int?              @map("confidence_score") @db.SmallInt
+  expectedYield   Decimal?          @map("expected_yield") @db.Decimal(10, 2)
+  entryPrice      Decimal?          @map("entry_price") @db.Decimal(10, 6)
+  aiReasoning     String?           @map("ai_reasoning") @db.Text
+  keyFactors      String[]          @map("key_factors")
+  risks           String[]
+  ambiguousTerms  String[]          @map("ambiguous_terms")
+  status          OpportunityStatus @default(detected)
+  actualOutcome   MarketOutcome?    @map("actual_outcome")
+  isCorrect       Boolean?          @map("is_correct")
+  detectedAt      DateTime          @default(now()) @map("detected_at")
+  analyzedAt      DateTime?         @map("analyzed_at")
+  confirmedAt     DateTime?         @map("confirmed_at")
+  settledAt       DateTime?         @map("settled_at")
+  expiresAt       DateTime          @map("expires_at")
+
+  market        Market         @relation(fields: [marketId], references: [id], onDelete: Cascade)
+  analysisLogs  AnalysisLog[]
+  notifications Notification[]
+
+  @@index([marketId])
+  @@index([status])
+  @@index([confidenceScore])
+  @@index([expectedYield(sort: Desc)])
+  @@unique([marketId, strategyType, status])
+  @@map("opportunities")
+}
+
+/// AI analysis logs for auditing
+model AnalysisLog {
+  id               String         @id @default(uuid())
+  opportunityId    String         @map("opportunity_id")
+  model            String         @default("gpt-4o")
+  temperature      Decimal        @default(0.1) @db.Decimal(3, 2)
+  promptContent    String         @map("prompt_content") @db.Text
+  responseContent  String?        @map("response_content") @db.Text
+  latencyMs        Int?           @map("latency_ms")
+  promptTokens     Int?           @map("prompt_tokens")
+  completionTokens Int?           @map("completion_tokens")
+  totalTokens      Int?           @map("total_tokens")
+  cost             Decimal?       @db.Decimal(10, 6)
+  status           AnalysisStatus @default(success)
+  errorMessage     String?        @map("error_message") @db.Text
+  retryCount       Int            @default(0) @map("retry_count") @db.SmallInt
+  createdAt        DateTime       @default(now()) @map("created_at")
+
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+
+  @@index([opportunityId])
+  @@index([status])
+  @@map("analysis_logs")
+}
+
+/// User configuration for filters and notifications
+model UserConfig {
+  id                   String    @id @default(uuid())
+  minYieldThreshold    Decimal   @default(5) @map("min_yield_threshold") @db.Decimal(10, 2)
+  minConfidence        Int       @default(80) @map("min_confidence") @db.SmallInt
+  maxHoursToExpiry     Int       @default(24) @map("max_hours_to_expiry") @db.SmallInt
+  minLiquidity         Decimal   @default(1000) @map("min_liquidity") @db.Decimal(18, 2)
+  telegramChatId       String?   @map("telegram_chat_id")
+  discordWebhookUrl    String?   @map("discord_webhook_url")
+  notificationsEnabled Boolean   @default(false) @map("notifications_enabled")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  notifications Notification[]
+
+  @@map("user_configs")
+}
+
+/// Notification records
+model Notification {
+  id            String              @id @default(uuid())
+  opportunityId String              @map("opportunity_id")
+  userConfigId  String?             @map("user_config_id")
+  channel       NotificationChannel
+  status        NotificationStatus  @default(pending)
+  title         String?
+  content       String              @db.Text
+  externalId    String?             @map("external_id")
+  errorMessage  String?             @map("error_message") @db.Text
+  createdAt     DateTime            @default(now()) @map("created_at")
+  sentAt        DateTime?           @map("sent_at")
+
+  opportunity Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  userConfig  UserConfig? @relation(fields: [userConfigId], references: [id], onDelete: SetNull)
+
+  @@index([opportunityId])
+  @@index([status])
+  @@map("notifications")
+}
+
+/// System configuration key-value store
+model SystemConfig {
+  key       String   @id
+  value     String   @db.Text
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_configs")
+}

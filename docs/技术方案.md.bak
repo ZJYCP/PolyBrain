@@ -1,0 +1,210 @@
+# PolyBrain 技术架构方案 (基于 Node.js)
+
+1. 技术栈选型 (Tech Stack)
+   为了保证系统的健壮性和开发速度，我们采用 TypeScript 作为主要开发语言。
+
+模块,选型,理由
+运行时,Node.js (v20 LTS),稳定，生态丰富。
+开发语言,TypeScript,必须用 TS。金融系统不能容忍 undefined 导致的 Crash。
+Web 框架,NestJS (或 Fastify),模块化结构，适合构建复杂的微服务或模块化单体。
+区块链交互,Ethers.js (v6),比 Web3.js 更轻量，对 TypeScript 支持更好。
+AI 交互,LangChain.js,方便管理 Prompt 模板和调用 OpenAI/Claude API。
+数学计算,Decimal.js / Big.js,生死攸关！ 严禁使用 JS 原生浮点数计算金额。
+数据库,PostgreSQL (Prisma ORM),存储交易记录、用户配置。
+缓存/队列,Redis (BullMQ),缓存高频行情，管理异步任务队列。
+Polymarket SDK,@polymarket/clob-client,官方提供的 Node.js SDK，用于对接订单簿。
+
+2. 系统架构设计 (Architecture)
+   我们将系统设计为 模块化单体 (Modular Monolith)，后续可拆分为微服务。
+
+```
+graph TD
+    User[用户/Dashboard] --> API_Gateway[API Gateway (NestJS)]
+
+    subgraph Core_System [PolyBrain Core (Node.js)]
+        Process_Manager[Process Manager (PM2)]
+
+        module_ingest[1. 数据摄入服务]
+        module_brain[2. 策略决策引擎]
+        module_trade[3. 交易执行服务]
+        module_risk[4. 风控审计服务]
+
+        Event_Bus[Redis Pub/Sub & BullMQ]
+
+        module_ingest -->|New Price/News| Event_Bus
+        Event_Bus -->|Trigger Strategy| module_brain
+        module_brain -->|Signal Generated| module_risk
+        module_risk -->|Approved| module_trade
+    end
+
+    subgraph External_World
+        PolyAPI[Polymarket API/Relayer]
+        LLM[OpenAI / Anthropic API]
+        RPC[Polygon RPC Node]
+        News[Twitter/News API]
+    end
+
+    module_ingest <--> PolyAPI
+    module_ingest <--> News
+    module_brain <--> LLM
+    module_trade <--> RPC
+    module_trade <--> PolyAPI
+```
+
+3. 详细模块实现方案
+   模块一：数据摄入服务 (The Eyes)
+   职责： 监听市场，清洗数据。
+
+技术难点： Polymarket 上的市场成千上万，轮询 (Polling) 会被封 IP，必须用 WebSocket。
+
+Node.js 实现逻辑：
+
+使用 @polymarket/clob-client 建立 WebSocket 连接。
+
+订阅关注列表（Watchlist）中的 OrderBook 和 LastTrade 频道。
+
+数据标准化： 将不同来源的数据转化为统一格式 MarketTick 对象。
+
+去重与节流： 价格 1 毫秒变一次没有意义，使用 RxJS 进行节流 (Throttle)，例如每 500ms 推送一次最新快照。
+
+模块二：策略决策引擎 (The Brain)
+职责： 运行 AI 逻辑，生成信号。
+
+Prompt 工程化 (LangChain)：
+
+你需要构建一个 Prompt 模板库。
+
+RAG 实现： 当新闻进来时，先去数据库查询该 Market 的 Resolution Rules，连同新闻一起发给 GPT-4。
+
+代码伪逻辑 (TypeScript)：
+
+```
+// 示例：黑天鹅策略逻辑
+async function analyzeBlackSwan(market: Market, news: NewsItem) {
+  // 1. 检查当前价格是否极低
+  if (new Decimal(market.priceNo).gt(0.02)) return null;
+
+  // 2. 调用 LLM 分析新闻对 No 的影响
+  const riskScore = await llmAgent.evaluateRisk(market.rules, news.content);
+
+  // 3. 这里的 riskScore 是 0-100 的整数
+  if (riskScore > 30) {
+    return {
+      action: 'BUY_NO',
+      reason: `Price is 0.01 but risk score is ${riskScore}`,
+      confidence: riskScore
+    };
+  }
+}
+```
+
+模块三：交易执行服务 (The Hands)
+职责： 签名、上链、管理 Nonce。
+
+Polymarket 特殊性：
+
+Polymarket 采用 CTF (Conditional Token Framework)。
+
+大多数交易通过 CLOB (Central Limit Order Book) 进行，是链下撮合，链上结算。
+
+你需要做什么？ 你需要构建一个 EIP-712 签名，发给他们的 API，而不是直接发给区块链节点（这样省 Gas 且快）。
+
+私钥安全：
+
+开发环境：使用 .env 文件。
+
+生产环境：千万不要明文存私钥！ 建议使用 AWS KMS 或 HashiCorp Vault，或者在 Node 启动时输入密码解密私钥驻留在内存中。
+
+模块四：跨平台套利 (The Arbitrageur) - 特别处理
+职责： 你的“无风险搬砖”功能。
+
+并发控制：
+
+使用 Promise.all 确保双边查询价格几乎同时完成。
+
+在下单时，不要使用 await tradeA(); await tradeB();。
+
+正确做法：
+
+```
+// 并发下单，而不是串行
+try {
+    const [resultA, resultB] = await Promise.all([
+        polyClient.createOrder({ side: 'BUY', size: 100, price: 0.60 }),
+        kalshiClient.createOrder({ side: 'BUY', size: 100, price: 0.35 }) // 假设有SDK
+    ]);
+    // 记录成功日志
+} catch (error) {
+    // 关键：回滚逻辑 (Rollback/Compensation)
+    // 如果 A 成功了但 B 失败了，你现在处于单边风险中！
+    // 必须立即平仓 A，或者重试 B。
+    await emergencyClose(error.context);
+}
+```
+
+4. 数据库设计 (Database Schema)
+   使用 Postgres，核心表结构如下：
+
+1. Markets (市场表)
+
+id: String (Polymarket Condition ID)
+
+question: String
+
+rules_summary: Text (AI 总结过的规则)
+
+platform: Enum (Polymarket, Kalshi)
+
+status: Active/Closed
+
+2. Opportunities (机会/信号表)
+
+id: UUID
+
+strategy_type: Enum (BlackSwan, Arbitrage)
+
+market_id: FK
+
+ai_reasoning: Text (LLM 的分析原文)
+
+confidence_score: Int
+
+status: Detected / Executed / Ignored
+
+3. Orders (订单表)
+
+id: UUID
+
+market_id: FK
+
+side: BUY/SELL
+
+outcome: YES/NO
+
+price_executed: Decimal (使用 numeric 类型，不要用 float)
+
+size: Decimal
+
+tx_hash: String
+
+5. 开发中的“坑”与 Node.js 最佳实践
+   A. 浮点数灾难
+   在 Node.js 中： 0.1 + 0.2 === 0.3 // False 这在金融里是致命的。
+
+解决方案： 强制全项目使用 decimal.js。
+B. 类型安全
+Polymarket 的 API 返回的数据非常复杂。 解决方案： 使用 Zod 或 TypeBox 在运行时验证 API 返回的数据结构。如果 API 变了，你的程序应该报错而不是默默地算出错误的结果。
+
+C. 速率限制 (Rate Limiting)
+交易所 API 都有每秒请求限制。 解决方案： 使用 bottleneck 库来包装你的 API 请求函数，它会自动排队和限流。
+
+6. 开发路线建议 (MVP)
+   既然你熟悉 Node.js，我建议按照以下顺序开发：
+
+脚手架搭建： 初始化 NestJS 项目，配置好 Ethers.js 和 Decimal.js。
+
+数据层打通： 写一个 Service，能通过 API 拉取 Polymarket 上“Volume > $100k”的市场列表。
+
+规则阅读器 (AI)： 接入 OpenAI API，把拉取到的 Market Description 丢给 GPT，让它总结出一段 JSON 格式的规则。
+
+最小化执行： 不要先做自动下单。做一个 Discord/Telegram Bot。当 AI 发现机会时，给你的手机发一条消息。
