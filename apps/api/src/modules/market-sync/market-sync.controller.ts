@@ -11,7 +11,7 @@ import { PolymarketClient } from '../../integrations/polymarket';
 export class MarketSyncController {
   constructor(
     private readonly marketSyncService: MarketSyncService,
-    private readonly polymarketClient: PolymarketClient,
+    private readonly polymarketClient: PolymarketClient
   ) {}
 
   /**
@@ -58,15 +58,16 @@ export class MarketSyncController {
 
     try {
       // Test fetching markets
+      console.log('Starting Polymarket API test');
       const markets = await this.polymarketClient.getActiveMarkets();
       const duration = Date.now() - startTime;
 
       // Get first 3 markets as sample
-      const sampleMarkets = markets.slice(0, 3).map((m) => ({
+      const sampleMarkets = markets.slice(0, 3).map(m => ({
         id: m.condition_id,
         question: m.question?.substring(0, 100),
         active: m.active,
-        tokens: m.tokens?.map((t) => ({
+        tokens: m.tokens?.map(t => ({
           outcome: t.outcome,
           price: t.price,
         })),

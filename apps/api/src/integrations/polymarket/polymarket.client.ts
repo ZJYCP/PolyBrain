@@ -27,8 +27,7 @@ export class PolymarketClient implements OnModuleInit {
     this.config = {
       ...DEFAULT_POLYMARKET_CONFIG,
       apiUrl:
-        this.configService.get<string>('POLYMARKET_API_URL') ||
-        DEFAULT_POLYMARKET_CONFIG.apiUrl,
+        this.configService.get<string>('POLYMARKET_API_URL') || DEFAULT_POLYMARKET_CONFIG.apiUrl,
     };
   }
 
@@ -37,7 +36,7 @@ export class PolymarketClient implements OnModuleInit {
     this.clobClient = new ClobClient(
       this.config.apiUrl,
       this.config.chainId,
-      undefined, // No signer needed for read-only operations
+      undefined // No signer needed for read-only operations
     );
 
     // Initialize rate limiter
@@ -55,7 +54,7 @@ export class PolymarketClient implements OnModuleInit {
     });
 
     this.logger.log(
-      `Polymarket client initialized: ${this.config.apiUrl} (rate limit: ${this.config.reservoir} req/min)`,
+      `Polymarket client initialized: ${this.config.apiUrl} (rate limit: ${this.config.reservoir} req/min)`
     );
   }
 
@@ -70,14 +69,14 @@ export class PolymarketClient implements OnModuleInit {
 
     try {
       do {
-        const response = await this.limiter.schedule(() =>
-          this.clobClient.getMarkets(nextCursor),
-        ) as PolymarketMarketsResponse;
+        const response = (await this.limiter.schedule(() => {
+          return this.clobClient.getMarkets(nextCursor);
+        })) as PolymarketMarketsResponse;
 
         if (response.data && response.data.length > 0) {
           // Filter for active markets only
           const activeMarkets = response.data.filter(
-            (market) => market.active && !market.closed && !market.archived,
+            market => market.active && !market.closed && !market.archived
           );
           allMarkets.push(...activeMarkets);
         }
@@ -86,15 +85,11 @@ export class PolymarketClient implements OnModuleInit {
         pageCount++;
 
         // Safety limit to prevent infinite loops
-        if (pageCount > 100) {
+        if (pageCount > 10) {
           this.logger.warn('Reached maximum page limit (100), stopping pagination');
           break;
         }
       } while (nextCursor);
-
-      this.logger.debug(
-        `Fetched ${allMarkets.length} active markets in ${pageCount} pages`,
-      );
 
       return allMarkets;
     } catch (error) {
@@ -108,9 +103,7 @@ export class PolymarketClient implements OnModuleInit {
    */
   async getMarket(conditionId: string): Promise<PolymarketMarket | null> {
     try {
-      const market = await this.limiter.schedule(() =>
-        this.clobClient.getMarket(conditionId),
-      );
+      const market = await this.limiter.schedule(() => this.clobClient.getMarket(conditionId));
       return market as PolymarketMarket;
     } catch (error) {
       this.logger.error(`Failed to fetch market ${conditionId}`, error);
@@ -124,29 +117,19 @@ export class PolymarketClient implements OnModuleInit {
   transformMarket(market: PolymarketMarket): SimplifiedMarket | null {
     try {
       // Find YES and NO token prices
-      const yesToken = market.tokens.find(
-        (t) => t.outcome.toLowerCase() === 'yes',
-      );
-      const noToken = market.tokens.find(
-        (t) => t.outcome.toLowerCase() === 'no',
-      );
+      const yesToken = market.tokens.find(t => t.outcome.toLowerCase() === 'yes');
+      const noToken = market.tokens.find(t => t.outcome.toLowerCase() === 'no');
 
       if (!yesToken || !noToken) {
-        this.logger.warn(
-          `Market ${market.condition_id} missing YES/NO tokens, skipping`,
-        );
+        this.logger.warn(`Market ${market.condition_id} missing YES/NO tokens, skipping`);
         return null;
       }
 
       // Parse end date
-      const endDate = market.end_date_iso
-        ? new Date(market.end_date_iso)
-        : null;
+      const endDate = market.end_date_iso ? new Date(market.end_date_iso) : null;
 
       if (!endDate || isNaN(endDate.getTime())) {
-        this.logger.warn(
-          `Market ${market.condition_id} has invalid end date, skipping`,
-        );
+        this.logger.warn(`Market ${market.condition_id} has invalid end date, skipping`);
         return null;
       }
 
@@ -166,10 +149,7 @@ export class PolymarketClient implements OnModuleInit {
         active: market.active && !market.closed,
       };
     } catch (error) {
-      this.logger.error(
-        `Failed to transform market ${market.condition_id}`,
-        error,
-      );
+      this.logger.error(`Failed to transform market ${market.condition_id}`, error);
       return null;
     }
   }
