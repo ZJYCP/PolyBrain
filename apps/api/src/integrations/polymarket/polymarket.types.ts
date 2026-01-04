@@ -1,7 +1,7 @@
 /**
  * Polymarket API Type Definitions
  *
- * Types for Polymarket CLOB API responses and internal data structures.
+ * Types for Polymarket CLOB API and Gamma API responses and internal data structures.
  */
 
 /**
@@ -12,6 +12,77 @@ export interface PolymarketToken {
   outcome: string; // 'Yes' or 'No'
   price: number;
   winner: boolean;
+}
+
+// ============================================
+// Gamma API Types (https://gamma-api.polymarket.com)
+// ============================================
+
+/**
+ * Market data from Gamma API
+ * More comprehensive than CLOB API, includes liquidity and volume data
+ */
+export interface GammaMarket {
+  id: string;
+  question: string | null;
+  conditionId: string;
+  slug: string | null;
+  resolutionSource: string | null;
+  endDate: string | null;
+  liquidity: string | null;
+  startDate: string | null;
+  description: string | null;
+  outcomes: string | null; // JSON string of outcomes array
+  outcomePrices: string | null; // JSON string of prices array
+  volume: string | null;
+  active: boolean;
+  closed: boolean;
+  marketMakerAddress: string | null;
+  createdAt: string;
+  updatedAt: string;
+  new: boolean;
+  featured: boolean;
+  submitted_by: string | null;
+  archived: boolean;
+  resolvedBy: string | null;
+  restricted: boolean;
+  groupItemTitle: string | null;
+  groupItemThreshold: string | null;
+  questionID: string | null;
+  enableOrderBook: boolean;
+  orderPriceMinTickSize: number;
+  orderMinSize: number;
+  volumeNum: number | null;
+  liquidityNum: number | null;
+  endDateIso: string | null;
+  startDateIso: string | null;
+  hasReviewedDates: boolean;
+  volume24hr: number | null;
+  clobTokenIds: string | null; // JSON string of token IDs
+  umaBond: string | null;
+  umaReward: string | null;
+  volume24hrClob: number | null;
+  liquidityClob: number | null;
+  acceptingOrders: boolean;
+  negRisk: boolean;
+}
+
+/**
+ * Query parameters for Gamma API /markets endpoint
+ */
+export interface GammaMarketsQuery {
+  limit?: number;
+  offset?: number;
+  order?: string;
+  ascending?: boolean;
+  closed?: boolean;
+  active?: boolean;
+  end_date_min?: string;
+  end_date_max?: string;
+  liquidity_num_min?: number;
+  liquidity_num_max?: number;
+  volume_num_min?: number;
+  volume_num_max?: number;
 }
 
 /**
@@ -114,3 +185,71 @@ export const DEFAULT_POLYMARKET_CONFIG: PolymarketClientConfig = {
   reservoir: 100, // 100 requests per minute
   reservoirRefreshInterval: 60 * 1000, // 1 minute
 };
+
+/**
+ * Gamma API configuration
+ */
+export const GAMMA_API_CONFIG = {
+  baseUrl: 'https://gamma-api.polymarket.com',
+  defaultLimit: 100,
+  maxLimit: 100,
+};
+
+// ============================================
+// CLOB WebSocket Types
+// ============================================
+
+/**
+ * Order book entry (bid or ask)
+ */
+export interface OrderBookEntry {
+  price: string;
+  size: string;
+}
+
+/**
+ * Aggregated order book data from WebSocket
+ */
+export interface AggregatedOrderBook {
+  market: string;
+  bids: OrderBookEntry[];
+  asks: OrderBookEntry[];
+  tick_size: string;
+  min_order_size: string;
+}
+
+/**
+ * Price change event from WebSocket
+ */
+export interface PriceChange {
+  market: string;
+  price_changes: Array<{
+    side: 'buy' | 'sell';
+    price: string;
+    size: string;
+  }>;
+}
+
+/**
+ * Last trade price event
+ */
+export interface LastTradePrice {
+  market: string;
+  price: string;
+  size: string;
+  side: 'buy' | 'sell';
+  timestamp: string;
+}
+
+/**
+ * Market price snapshot for internal use
+ */
+export interface MarketPriceSnapshot {
+  tokenId: string;
+  bestBid: string | null;
+  bestAsk: string | null;
+  midpoint: string | null;
+  spread: string | null;
+  lastPrice: string | null;
+  updatedAt: Date;
+}

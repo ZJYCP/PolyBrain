@@ -7,6 +7,11 @@
  * @see https://www.prisma.io/docs/orm/reference/prisma-config-reference
  */
 import { defineConfig, env } from 'prisma/config';
+import { config } from 'dotenv';
+import { resolve } from 'path';
+
+// Load environment variables from root .env file
+config({ path: resolve(__dirname, '../../.env') });
 
 export default defineConfig({
   // Path to the Prisma schema file (relative to this config file in apps/api)

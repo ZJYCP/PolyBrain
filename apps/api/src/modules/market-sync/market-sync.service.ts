@@ -1,13 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma';
-import { PolymarketClient, MarketSyncResult } from '../../integrations/polymarket';
+import { GammaService, MarketSyncResult, SimplifiedMarket } from '../../integrations/polymarket';
 import { MarketStatus } from '../../generated/prisma/client';
+
+// Batch size for database operations
+const BATCH_SIZE = 50;
 
 /**
  * MarketSyncService - Scheduled Market Data Synchronization
  *
- * Synchronizes market data from Polymarket CLOB API to local database.
+ * Synchronizes market data from Polymarket Gamma API to local database.
+ * Uses Gamma API for efficient server-side filtering (only active markets).
+ * Uses batch transactions to avoid connection pool exhaustion.
  * Runs every 30 seconds via NestJS cron scheduler.
  */
 @Injectable()
@@ -17,7 +22,7 @@ export class MarketSyncService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly polymarket: PolymarketClient,
+    private readonly gammaService: GammaService,
   ) {}
 
   /**
@@ -49,10 +54,12 @@ export class MarketSyncService {
     };
 
     try {
-      this.logger.log('Starting market sync...');
+      this.logger.log('Starting market sync via Gamma API...');
 
-      // Fetch all active markets from Polymarket
-      const markets = await this.polymarket.getActiveMarkets();
+      // Fetch active markets with server-side filtering
+      const markets = await this.gammaService.getActiveMarkets({
+        endDateMin: new Date(),
+      });
       result.totalFetched = markets.length;
 
       if (markets.length === 0) {
@@ -60,56 +67,64 @@ export class MarketSyncService {
         return result;
       }
 
-      // Process each market
+      // Transform and filter markets
+      const now = new Date();
+      const validMarkets: SimplifiedMarket[] = [];
+
       for (const market of markets) {
+        const simplified = this.gammaService.transformMarket(market);
+        if (!simplified) {
+          result.totalSkipped++;
+          continue;
+        }
+        if (simplified.endDate < now) {
+          result.totalSkipped++;
+          continue;
+        }
+        validMarkets.push(simplified);
+      }
+
+      // Process in batches using transactions
+      for (let i = 0; i < validMarkets.length; i += BATCH_SIZE) {
+        const batch = validMarkets.slice(i, i + BATCH_SIZE);
+
         try {
-          const simplified = this.polymarket.transformMarket(market);
-
-          if (!simplified) {
-            result.totalSkipped++;
-            continue;
-          }
-
-          // Skip markets that have already ended
-          if (simplified.endDate < new Date()) {
-            result.totalSkipped++;
-            continue;
-          }
-
-          // Upsert market to database
-          await this.prisma.market.upsert({
-            where: { id: simplified.id },
-            create: {
-              id: simplified.id,
-              question: simplified.question,
-              rules: simplified.rules,
-              platform: 'polymarket',
-              status: simplified.active ? MarketStatus.active : MarketStatus.closed,
-              endDate: simplified.endDate,
-              yesPrice: simplified.yesPrice,
-              noPrice: simplified.noPrice,
-              liquidity: simplified.liquidity,
-              slug: simplified.slug,
-            },
-            update: {
-              question: simplified.question,
-              rules: simplified.rules,
-              status: simplified.active ? MarketStatus.active : MarketStatus.closed,
-              endDate: simplified.endDate,
-              yesPrice: simplified.yesPrice,
-              noPrice: simplified.noPrice,
-              liquidity: simplified.liquidity,
-              slug: simplified.slug,
-              syncedAt: new Date(),
-            },
-          });
-
-          result.totalSynced++;
-        } catch (error) {
-          result.totalFailed++;
-          this.logger.error(
-            `Failed to sync market ${market.condition_id}: ${error}`,
+          // Use transaction for batch upsert
+          await this.prisma.$transaction(
+            batch.map(simplified =>
+              this.prisma.market.upsert({
+                where: { id: simplified.id },
+                create: {
+                  id: simplified.id,
+                  question: simplified.question,
+                  rules: simplified.rules,
+                  platform: 'polymarket',
+                  status: simplified.active ? MarketStatus.active : MarketStatus.closed,
+                  endDate: simplified.endDate,
+                  yesPrice: simplified.yesPrice,
+                  noPrice: simplified.noPrice,
+                  liquidity: simplified.liquidity,
+                  slug: simplified.slug,
+                },
+                update: {
+                  question: simplified.question,
+                  rules: simplified.rules,
+                  status: simplified.active ? MarketStatus.active : MarketStatus.closed,
+                  endDate: simplified.endDate,
+                  yesPrice: simplified.yesPrice,
+                  noPrice: simplified.noPrice,
+                  liquidity: simplified.liquidity,
+                  slug: simplified.slug,
+                  syncedAt: new Date(),
+                },
+              })
+            )
           );
+
+          result.totalSynced += batch.length;
+        } catch (error) {
+          result.totalFailed += batch.length;
+          this.logger.error(`Failed to sync batch starting at index ${i}: ${error}`);
         }
       }
 
@@ -158,7 +173,7 @@ export class MarketSyncService {
     return {
       isSyncing: this.isSyncing,
       lastSyncTime: lastSyncConfig?.value || null,
-      limiterStatus: await this.polymarket.getLimiterStatus(),
+      limiterStatus: await this.gammaService.getLimiterStatus(),
     };
   }
 
